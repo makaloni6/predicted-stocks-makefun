@@ -1,0 +1,16 @@
+{
+  "name": "predicted-stocks-makefun",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Day-only leveraged ETF basket with a daily loss cap and a target lock, for predicted.gg paper stocks.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "status": "node src/ops.ts status",
+    "flatten": "node src/ops.ts flatten",
+    "dry-run": "node src/bot.ts",
+    "backtest": "node backtest/run.ts"
+  }
+}

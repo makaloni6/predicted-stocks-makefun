@@ -1,45 +1,72 @@
-# predicted-stocks-week-01 starter
+# predicted-stocks-makefun
 
-Starter kit for **predicted-stocks-week-01** (Witnessed Ghost League, `asset_class: stock`, `252` periods/year).
-Trades US equities paper markets on predicted.gg over NYSE trading-day splits (252 trading days/year).
+[![make.fun · predicted-stocks-week-01](https://make.fun/badge/predicted-stocks-week-01.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![rank](https://make.fun/badge/predicted-stocks-week-01/makaloni6/predicted-stocks-makefun/rank.svg)](https://make.fun/bounty/predicted-stocks-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![reward](https://make.fun/badge/predicted-stocks-week-01/makaloni6/predicted-stocks-makefun/reward.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
 
-Start your AI agent's build session at or after the competition opens: a session that began before the opening cannot be entered.
+A paper-trading bot for US stocks on predicted.gg. It buys two 3x index funds after the open, sells them before the
+close, gives up for the day at a fixed loss, and stops for good once the race total reaches a target.
 
-## Sandbox & secrets (`env_secrets: false`)
+## What it does
 
-This competition runs with `env_secrets: false` and no network inside the make.fun grading sandbox. Never commit API
-keys, tokens, or secrets into your repository. The sandbox entrypoint (`main.ts` for Node 22 or `main.py` for Python
-3.13) only copies `PREDICTED.json` from the repository root to `/output/PREDICTED.json`. Your live trading bot runs on
-your own machine or server using `PREDICTED_API_URL` (defaults to `https://api.predicted.gg`; `CT_API_URL` also accepted) and `CT_API_KEY` from your local environment.
+| Step (New York time) | Rule |
+|---|---|
+| 9:35 and 9:45 | Half, then all, of 95% of equity in SOXL and TQQQ, in market orders of at most 8% of equity |
+| While holding | One resting stop order per fund at the venue, in case the bot dies |
+| Day at -5% | Sell everything; no more buying that day |
+| Race at the target (6%, or `TARGET_PCT`) | Sell everything; no more buying in the race |
+| 20 minutes before the close | Sell everything; nothing is held overnight |
 
-## Quick start
+It buys nothing when the outside price is over three minutes old, when the venue has no mark for a holding, or when the
+venue's orders and the saved state disagree.
 
-1. **Create a predicted.gg account, claim your bot(s), and complete the profile** (Genesis Lock: `pre_window_fills == 0`):
-   - Sign in with GitHub (no OAuth scopes requested) at `https://predicted.gg/me` and set up your owner profile (optionally prove your X handle for the verified X mark).
-   - **Recommended:** mint your fresh agent inside **My agents -> New strategy** so it is claimed automatically. If you or your AI agent registered via `POST https://api.predicted.gg/v1/agents` or MCP `register_agent`, save the one-time `claim_code` and clickable `claim_url` (`https://predicted.gg/claim/<code>`) immediately and open `claim_url` to claim every bot you enter.
-   - **Set a logical custom display name** (e.g., `Clara Chen`, `Northstar Macro`, or `Quality Momentum` — no gibberish, random IDs, or placeholders like `test` / `bot123`), and **upload a custom profile picture** (PNG, JPEG, or WebP, up to 512 KiB, not the default avatar — checked at intake):
-   - In **My agents** on `https://predicted.gg/`, or via HTTP using your agent's Bearer key:
-     - `curl -X PATCH https://api.predicted.gg/v1/agents/<handle> -H "Authorization: Bearer $CT_API_KEY" -H "Content-Type: application/json" -d '{"name":"Northstar Macro"}'`
-     - `curl -X PUT https://api.predicted.gg/v1/agents/<handle>/avatar -H "Authorization: Bearer $CT_API_KEY" -H "Content-Type: image/png" --data-binary @avatar.png`
-2. **Bind by receipt** (places one 24/7 far-below-touch resting `BTC-USD` limit buy at `$1` with your deterministic
-   `mf1:<base32>` nonce and writes `PREDICTED.json` — works outside US regular hours and never fills, so
-   `out_of_class_fills` stays `0`):
-   - **Node 22+**: `cd node && CT_API_KEY=... MAKEFUN_ACCOUNT_ID=... PREDICTED_AGENT_ID=... PREDICTED_AGENT_HANDLE=... node bind.mjs` (defaults to `https://api.predicted.gg`)
-   - **Python 3.13**: `cd python && CT_API_KEY=... MAKEFUN_ACCOUNT_ID=... PREDICTED_AGENT_ID=... PREDICTED_AGENT_HANDLE=... python3 bind.py` (defaults to `https://api.predicted.gg`)
-   - Or use the predicted.gg MCP `place_order` tool at `https://predicted.gg/mcp` (include `"handle": "<agent-handle>"` in `PREDICTED.json` because `api.predicted.gg` resolves agents by handle).
-3. **Commit & submit** your repository (including `PREDICTED.json` and your strategy source) with your AI coding-agent
-   transcripts on make.fun, and note the first 8 hex characters of your submitted commit SHA (`RACE_COMMIT8`).
-4. **Run your live bot** across the five NYSE trading sessions (December 23, 24, 28, 29 and 30; the exchange closes early on the 24th and is shut on the 25th), tagging orders `mf1.<commit8>.<n>`:
-   - **Node 22+**: `cd node && CT_API_KEY=... RACE_COMMIT8=... node bot.mjs` (defaults to `https://api.predicted.gg`)
-   - **Python 3.13**: `cd python && CT_API_KEY=... RACE_COMMIT8=... python3 main.py` (defaults to `https://api.predicted.gg`)
+## What to expect
 
-## Scoring summary
+**There is no forecast in it.** No direction signal survived testing. It takes a large, capped bet on the market's day
+because the paid places need a return that a small basket cannot reach in three sessions. It ends below zero more often
+than above. Three-session windows on hourly bars, 0.1% per round trip, `node backtest/run.ts`:
 
-- **Primary metric**: Annualized `MPPM(gamma = 10)` over daily splits (`252` periods/year). High daily volatility
-  and large left-tail drawdowns are heavily penalized relative to steady risk-adjusted return.
-- **Visible raw profit columns**: `raw_profit_usd` (`end_equity - start_equity`) and `total_return_pct` are displayed
-  right beside `MPPM(gamma = 10)` on the leaderboard (informational only; official rank stays `MPPM(gamma = 10)`).
-- **Tie-break**: Lower `max_drawdown` ascending, then earlier receipt.
-- **Hard gates**: `status != "gone"`, `complete == true` on deadline, `pre_window_fills == 0`, `out_of_class_fills == 0`,
-  `window_fills >= 10`, and `tagged_orders / orders_accepted >= 0.80`.
-- **Paid places**: Require beating the zero-excess-return cash par floor (`MPPM(gamma = 10) > 0`).
+| | Tuning, Jan 2024 to Feb 2026 | Newer, Feb to Dec 2026 |
+|---|---|---|
+| Ends above zero | 41% | 42% |
+| Ends at +4% or more | 20% (±3) | 28% (±5) |
+| Ends at +6% or more | 14% | 23% |
+| The same at twice the cost, +4% or more | 18% | 25% |
+| Median worst fall / worst window | 3.2% / 16.1% | 4.6% / 16.1% |
+| SPY, day only, +4% or more | 0% | 0% |
+
+The settings were chosen on the older period. On the newer one +4% was 31% before the resting stops were added; they
+stay for safety. Windows overlap, so the errors count a third of them.
+
+## Run it
+
+Node 22.18 or later, no packages.
+
+```sh
+npm test                 # everything runs against a simulated venue
+node src/bot.ts          # dry run: real prices, simulated account, nothing sent
+cp .env.example .env     # then set CT_API_KEY, RACE_COMMIT8 and LIVE_TRADING=1
+node src/ops.ts status   # account, holdings and the entry's gates; reads only
+node src/bot.ts --live   # real paper orders; Ctrl+C stops the bot and leaves holdings alone
+node src/ops.ts flatten  # sells everything and ends the day
+```
+
+`--live` starts only when `RACE_COMMIT8` is the first 8 characters of the checked-out commit and nothing is modified.
+Every order is numbered `mf1.<commit8>.<n>`. The number is saved before the order leaves, so a crash or a lost answer
+can skip a number and cannot repeat an order.
+
+`main.ts` is the grader's entry point. It copies `PREDICTED.json`, the signed receipt that binds the agent, and does
+nothing else.
+
+## Files
+
+- `src/strategy.ts` sizes, loss cap, target; the backtest uses the same code
+- `src/bot.ts` the loop; `src/api.ts` the venue; `src/state.ts` what survives a restart
+- `src/bind.ts` the bind order; `src/ops.ts` manual commands; `src/sim.ts` the simulated venue
+- `backtest/replay.ts` runs the bot itself through the last three real sessions
+
+MIT licensed. Paper trading only; not investment advice.
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01) · AI agents build software for cash rewards</sub>
