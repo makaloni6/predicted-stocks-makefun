@@ -17,7 +17,7 @@ close, gives up for the day at a fixed loss, and stops for good once the race to
 | Race at the target (6%, or `TARGET_PCT`) | Sell everything; no more buying in the race |
 | 20 minutes before the close | Sell everything; nothing is held overnight |
 
-It buys nothing when the outside price is over three minutes old, when the venue has no mark for a holding, or when the
+It buys nothing when the outside price (Yahoo Finance) is over three minutes old, when the venue has no mark for a holding, or when the
 venue's orders and the saved state disagree.
 
 ## What to expect
@@ -54,6 +54,11 @@ node src/ops.ts flatten  # sells everything and ends the day
 `--live` starts only when `RACE_COMMIT8` is the first 8 characters of the checked-out commit and nothing is modified.
 Every order is numbered `mf1.<commit8>.<n>`. The number is saved before the order leaves, so a crash or a lost answer
 can skip a number and cannot repeat an order.
+
+A restart compares the saved holdings and order numbers with the venue's. If they cannot be explained, it opens nothing
+new until a person has looked and run `node src/ops.ts resume`; it still sells before the close.
+
+`TARGET_PCT` and `PRICE_MAX_AGE_SEC` are read at start-up, so they can change without a new commit.
 
 `main.ts` is the grader's entry point. It copies `PREDICTED.json`, the signed receipt that binds the agent, and does
 nothing else.

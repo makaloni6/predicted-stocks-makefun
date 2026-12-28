@@ -219,3 +219,43 @@ test('the key of another agent is refused', async () => {
   await assert.rejects(r.bot.start(), /another agent/);
   r.done();
 });
+
+test('one bad mark does not end the day, a real fall does', async () => {
+  const r = rig(at(D1, '09:00'));
+  await r.boot();
+  let bad = 1;
+  const doc = { agent_id: 'agt_simulated', equity: '80000', starting_cash: '100000', as_of: '2026-12-28T17:00:00Z' };
+  r.sim.fault = (_m, p) => (p === '/v1/account' && r.clock > at(D1, '12:00') && bad-- > 0 ? { status: 200, body: doc } : null);
+  await r.until(at(D1, '13:00'));
+  assert.equal(readState(r.stateFile)!.mode, 'trade');
+  assert.equal(r.sim.pos.size, 2);
+  assert.ok(r.log.some((l) => l.includes('second look')));
+  r.done();
+});
+
+test('a holding the state cannot explain halts new positions after a restart', async () => {
+  const r = rig(at(D1, '09:00'));
+  await r.boot();
+  await r.until(at(D1, '09:40'));
+  assert.equal(readState(r.stateFile)!.holdings.SOXL, r.sim.pos.get('SOXL')!.qty);
+  r.sim.pos.get('SOXL')!.qty += 50;
+  await r.boot();
+  assert.match(readState(r.stateFile)!.halt!, /SOXL/);
+  const buysBefore = buys(r.sim, D1).length;
+  await r.until(at(D1, '16:00'));
+  assert.equal(buys(r.sim, D1).length, buysBefore);
+  assert.equal(r.sim.pos.size, 0, 'a halt still gets flat');
+  r.done();
+});
+
+test('the start names fills, tag rate and the day, and every order says why', async () => {
+  const r = rig(at(D1, '09:00'));
+  await r.boot();
+  await r.until(at(D1, '11:00'));
+  await r.boot();
+  const line = r.log.filter((l) => l.includes('started:')).at(-1)!;
+  assert.match(line, /fills \d+ of 10, tagged \d+ of \d+, .*day -?\d/);
+  assert.ok(r.log.some((l) => /mf1\.0123abcd\.1 buy .* because /.test(l)));
+  assert.equal(readState(r.stateFile)!.fills, 12);
+  r.done();
+});

@@ -21,6 +21,10 @@ export interface State {
   firstBuy: number | null;
   /** The basket is in for the day: nothing sold later is bought back. */
   entered: boolean;
+  /** Whole-race record of what this bot's own orders did, to compare with the venue after a restart. */
+  holdings: Record<string, number>;
+  fills: number;
+  equity: number;
   /** Refusals in a row today, per symbol and use. */
   refused: Record<string, number>;
   /** Why no new position may be opened until a person has looked, or null. */
@@ -28,7 +32,7 @@ export interface State {
 }
 
 export function freshState(commit8: string, agentId: string, raceOpen: number): State {
-  return { version: 1, commit8, agentId, next: 1, pending: null, raceOpen, day: '', dayOpen: 0, mode: 'trade', firstBuy: null, entered: false, refused: {}, halt: null };
+  return { version: 1, commit8, agentId, next: 1, pending: null, raceOpen, day: '', dayOpen: 0, mode: 'trade', firstBuy: null, entered: false, holdings: {}, fills: 0, equity: raceOpen, refused: {}, halt: null };
 }
 
 export function readState(file: string): State | null {

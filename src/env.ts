@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Api } from './api.ts';
-import { tokyoTime } from './calendar.ts';
+import { nyTime, tokyoTime } from './calendar.ts';
 
 export const ROOT = join(import.meta.dirname, '..');
 export const STATE_FILE = join(ROOT, 'state', 'state.json');
@@ -48,7 +48,7 @@ export function logger(file: string): (line: string) => void {
   mkdirSync(join(ROOT, 'logs'), { recursive: true });
   const path = join(ROOT, 'logs', file);
   return (line) => {
-    const text = `${tokyoTime(Date.now())} JST  ${line}`;
+    const text = `${tokyoTime(Date.now())} JST | ${nyTime(Date.now()).clock} NY  ${line}`;
     console.log(text);
     appendFileSync(path, `${text}\n`);
   };

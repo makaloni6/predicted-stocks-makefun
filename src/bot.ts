@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Api, ApiError, FINAL, NoAnswer, type Order, type OrderBody, type Position } from './api.ts';
 import { RACE_TO, liveSession, nyTime, sessionOf } from './calendar.ts';
 import { LOCK_FILE, ROOT, STATE_FILE, boundAgent, checkedCommit, loadEnv, logger, realApi, sleep } from './env.ts';
-import { currentPrices, yahoo, type QuoteSource } from './prices.ts';
+import { currentPrices, maxAge, yahoo, type QuoteSource } from './prices.ts';
 import { Sim } from './sim.ts';
 import { freshState, readState, takeLock, writeState, type State } from './state.ts';
 import { DEFAULTS, buyShortfall, checkConfig, decideMode, stopPrice, withTarget, type Config } from './strategy.ts';
@@ -19,6 +19,7 @@ export interface Deps {
   agentId: string;
   commit8: string;
   stateFile: string;
+  priceAgeMs?: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   log: (line: string) => void;
@@ -63,9 +64,18 @@ export class Bot {
       this.s.next = next;
       this.s.halt = 'the venue has order numbers this state never sent: is a second bot running?';
     }
+    const now = await api.positions();
+    if (saved && !this.s.halt && this.s.day === nyTime(this.d.now()).day) {
+      // Less than was saved is a resting stop that sold. More has no explanation, unless an answer was lost.
+      const odd = now.filter((p) => Number(p.qty) > (this.s.holdings[p.symbol] ?? 0) + 1e-9 && this.s.pending?.symbol !== p.symbol);
+      if (odd.length > 0) this.s.halt = `the venue holds more ${odd.map((p) => p.symbol).join(', ')} than this bot bought`;
+    }
     this.save();
     if (this.s.halt) log(`HALTED: ${this.s.halt}. No new position until "node src/ops.ts resume"`);
-    log(`started: equity ${usd(acct.equity)}, race ${pct(acct.equity / this.s.raceOpen - 1)}, next order ${this.s.next}, mode ${this.s.mode}, target ${pct(this.d.config.target)}`);
+    const g = await api.gates(this.d.handle);
+    const day = this.s.dayOpen > 0 ? acct.equity / this.s.dayOpen - 1 : 0;
+    log(`started: fills ${g.window_fills} of 10, tagged ${g.tagged_orders} of ${g.orders_accepted}, holding ${now.map((p) => `${p.symbol} ${p.qty}`).join(', ') || 'nothing'}, day ${pct(day)}`);
+    log(`         equity ${usd(acct.equity)}, race ${pct(acct.equity / this.s.raceOpen - 1)}, next order ${this.s.next}, mode ${this.s.mode}, target ${pct(this.d.config.target)}`);
   }
 
   /** One step. Answers how long to wait before the next. */
@@ -77,7 +87,8 @@ export class Bot {
     if (!session) return this.#closed(t);
 
     await this.#settlePending();
-    const [acct, all] = await Promise.all([api.account(), api.positions()]);
+    const [first, all] = await Promise.all([api.account(), api.positions()]);
+    let acct = first;
     const held = all.filter((p) => p.assetClass === 'stock' && Number(p.qty) > 0);
     const strange = all.filter((p) => p.assetClass !== 'stock' || Number(p.qty) < 0 || !(p.symbol in c.weights || p.symbol === c.gateSymbol));
     if (strange.length > 0 && !this.s.halt) {
@@ -99,7 +110,20 @@ export class Bot {
       log(`day ${t.day} opens with ${usd(acct.equity)}, loss cap at ${usd(acct.equity * (1 - c.dailyLossCap))}, target at ${usd(this.s.raceOpen * (1 + c.target))}`);
     }
 
-    const mode = decideMode({ equity: acct.equity, dayOpen: this.s.dayOpen, raceOpen: this.s.raceOpen }, this.s.mode, c);
+    const judge = (equity: number) => decideMode({ equity, dayOpen: this.s.dayOpen, raceOpen: this.s.raceOpen }, this.s.mode, c);
+    let mode = judge(acct.equity);
+    if (mode !== this.s.mode) {
+      // One wild bid can move the marks for a moment, and neither a stop nor a lock can be taken back.
+      await this.d.sleep(2_000);
+      acct = await api.account();
+      if (judge(acct.equity) !== mode) {
+        log(`equity read ${usd(first.equity)}, then ${usd(acct.equity)} on a second look: carrying on`);
+        mode = this.s.mode;
+      }
+    }
+    this.s.equity = acct.equity;
+    this.s.holdings = Object.fromEntries(held.map((p) => [p.symbol, Number(p.qty)]));
+    this.save();
     if (mode !== this.s.mode) {
       this.s.mode = mode;
       this.save();
@@ -156,7 +180,7 @@ export class Bot {
       return;
     }
     if (atCost) { log('no buy: the venue has no mark for a position'); return; }
-    const px = await currentPrices(this.d.prices, symbols, this.d.now());
+    const px = await currentPrices(this.d.prices, symbols, this.d.now(), this.d.priceAgeMs);
     if (typeof px === 'string') { log(`no buy: ${px}`); return; }
     for (const sym of symbols) {
       const refusals = this.s.refused[sym] ?? 0;
@@ -164,7 +188,7 @@ export class Bot {
       const qty = Math.floor(gap(sym, share) / 2 ** Math.min(3, refusals) / px.get(sym)!);
       if (qty < 1) continue;
       this.s.firstBuy ??= min;
-      await this.#market(sym, 'buy', String(qty), sym);
+      await this.#market(sym, 'buy', String(qty), sym, `it is ${usd(gap(sym, share))} dollars below its target size, last price ${usd(px.get(sym)!)}`);
     }
   }
 
@@ -180,14 +204,14 @@ export class Bot {
       await this.#send({
         client_order_id: '', symbol: p.symbol, asset_class: 'stock', side: 'sell', type: 'stop', time_in_force: 'day',
         qty: p.qty, stop_price: usd(stopPrice(p.avgCost, this.d.config)),
-      }, use);
+      }, use, 'it caps the loss if this bot dies');
     }
   }
 
   /** Cancel what rests, make sure it is gone, then sell what is really held. */
   async flatten(held: Position[]): Promise<void> {
     if (await this.#cancelOpen()) held = (await this.d.api.positions()).filter((p) => p.assetClass === 'stock' && Number(p.qty) > 0);
-    for (const p of held) await this.#market(p.symbol, 'sell', p.qty, `sell ${p.symbol}`);
+    for (const p of held) await this.#market(p.symbol, 'sell', p.qty, `sell ${p.symbol}`, `getting flat (${this.s.mode === 'trade' ? 'end of day' : this.s.mode})`);
   }
 
   /** Cancels open stock orders. True when there were any. The bind order is crypto and stays. */
@@ -209,27 +233,32 @@ export class Bot {
     const { window_fills } = await api.gates(handle);
     if (window_fills >= c.gateFills) return false;
     log(`${window_fills} fills so far, ${c.gateFills} wanted: one share of ${c.gateSymbol} in and out`);
-    const got = await this.#market(c.gateSymbol, 'buy', '1', 'gate');
-    if (got && Number(got.filled_qty) > 0) await this.#market(c.gateSymbol, 'sell', got.filled_qty, `sell ${c.gateSymbol}`);
+    const got = await this.#market(c.gateSymbol, 'buy', '1', 'gate', 'the entry needs fills');
+    if (got && Number(got.filled_qty) > 0) await this.#market(c.gateSymbol, 'sell', got.filled_qty, `sell ${c.gateSymbol}`, 'the entry needs fills');
     return true;
   }
 
   /** A market order, followed until it is final. */
-  async #market(symbol: string, side: 'buy' | 'sell', qty: string, use: string): Promise<Order | null> {
-    const sent = await this.#send({ client_order_id: '', symbol, asset_class: 'stock', side, type: 'market', time_in_force: 'day', qty }, use);
+  async #market(symbol: string, side: 'buy' | 'sell', qty: string, use: string, why: string): Promise<Order | null> {
+    const sent = await this.#send({ client_order_id: '', symbol, asset_class: 'stock', side, type: 'market', time_in_force: 'day', qty }, use, why);
     if (!sent) return null;
     const o = await this.#untilFinal(sent.id);
+    if (Number(o.filled_qty) > 0) {
+      this.s.fills += 1;
+      this.s.holdings[symbol] = (this.s.holdings[symbol] ?? 0) + (side === 'buy' ? 1 : -1) * Number(o.filled_qty);
+      this.save();
+    }
     this.d.log(`  ${o.client_order_id} ${o.status}: ${o.filled_qty} of ${qty}${o.avg_fill_price ? ` at ${o.avg_fill_price}` : ''}${o.reason ? ` (${o.reason})` : ''}`);
     return o;
   }
 
   /** The number is saved as used, and the order as unanswered, before it leaves. */
-  async #send(body: OrderBody, use: string): Promise<Order | null> {
+  async #send(body: OrderBody, use: string, why: string): Promise<Order | null> {
     body.client_order_id = `mf1.${this.d.commit8}.${this.s.next}`;
     this.s.next += 1;
     this.s.pending = body;
     this.save();
-    this.d.log(`${body.client_order_id} ${body.side} ${body.qty} ${body.symbol} ${body.type}${body.stop_price ? ` ${body.stop_price}` : ''}`);
+    this.d.log(`${body.client_order_id} ${body.side} ${body.qty} ${body.symbol} ${body.type}${body.stop_price ? ` ${body.stop_price}` : ''} because ${why}`);
     try {
       const { order } = await this.d.api.submit(body);
       this.s.pending = null;
@@ -290,7 +319,7 @@ async function main(): Promise<void> {
     stopping = true;
     console.log('stopping after this step (Ctrl+C again to quit now). Holdings stay: use "npm run flatten" to sell');
   });
-  const common = { config, now: Date.now, sleep, prices: yahoo };
+  const common = { priceAgeMs: maxAge(process.env.PRICE_MAX_AGE_SEC), config, now: Date.now, sleep, prices: yahoo };
   if (!live) {
     const sim = new Sim(Date.now);
     const prices: QuoteSource = async (s) => { const q = await yahoo(s); sim.setPrice(s, q.price); return q; };
