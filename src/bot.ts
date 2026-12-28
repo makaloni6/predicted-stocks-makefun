@@ -304,7 +304,8 @@ export class Bot {
       } catch (e) {
         this.d.log(`${e instanceof NoAnswer ? 'NO ANSWER' : 'ERROR'}: ${(e as Error).message}`);
       }
-      await this.d.sleep(wait);
+      // In short naps, so that Ctrl+C is answered at once and not after a five-minute wait.
+      for (let left = wait; left > 0 && !stop(); left -= 1_000) await this.d.sleep(Math.min(left, 1_000));
     }
   }
 }

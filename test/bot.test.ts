@@ -259,3 +259,12 @@ test('the start names fills, tag rate and the day, and every order says why', as
   assert.equal(readState(r.stateFile)!.fills, 12);
   r.done();
 });
+
+test('a stop request is answered within a second, even in a long wait', async () => {
+  const r = rig(at(D1, '02:00'));
+  await r.boot();
+  const asked = r.clock + 10_000;
+  await r.bot.run(() => r.clock >= asked);
+  assert.ok(r.clock - asked <= 1_000);
+  r.done();
+});
